@@ -7,7 +7,39 @@ function status(ok,msg){connected=ok;$("status").textContent=ok?"متصل وجا
 function add(role,text){let el=document.createElement("div");el.className="msg "+(role==="user"?"user":"ai");let l=document.createElement("label");l.textContent=role==="user"?"أنت":"AI NAVIGATORS · GEMINI";el.append(l,document.createTextNode(text));$("messages").append(el);$("messages").scrollTop=$("messages").scrollHeight;return el}
 function save(){try{localStorage.setItem("ainav_studio_history_v1",JSON.stringify(history.slice(-80)))}catch(e){toast("تعذر حفظ السجل المحلي")}}
 async function test(){let k=$("key").value.trim();if(!k)return toast("أدخل المفتاح أولًا");status(false,"جارٍ التحقق مع Google…");$("test").disabled=true;try{let r=await fetch("https://generativelanguage.googleapis.com/v1beta/models",{headers:{"x-goog-api-key":k}});let d=await r.json();if(!r.ok)throw Error(d.error?.message||"المفتاح غير صالح");key=k;let names=(d.models||[]).map(x=>x.name?.replace("models/",""));if(names.length&&!names.includes($("model").value))$("hint").textContent="المفتاح صالح، لكن النموذج المحدد قد لا يكون متاحًا لهذا الحساب.";status(true,"تم التحقق من المفتاح. توافر النماذج والحصة حسب حساب Google.");toast("الاتصال ناجح")}catch(e){key="";status(false,e.message);toast(e.message)}finally{$("test").disabled=false}}
-async function send(text){if(!text.trim()||busy)return;if(!connected||!key){toast("اختبر اتصال Gemini أولًا");$("key").focus();return}history.push({role:"user",parts:[{text}]});add("user",text);save();$("input").value="";$("count").textContent="0 حرف";busy=true;$("send").disabled=true;let pending=add("model","جارٍ التفكير…");try{let contents=history.slice(-24);let r=await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent($("model").value)+":generateContent",{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify({systemInstruction:{parts:[{text:SYSTEM_PROMPT+"\n\nوضع التشغيل الحالي: "+mode+". "+descriptions[mode]}]},contents,generationConfig:{temperature:.7,topP:.9,maxOutputTokens:4096}})});let d=await r.json();if(!r.ok)throw Error(d.error?.message||"خطأ في طلب Gemini");let answer=(d.candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("\n").trim();if(!answer)throw Error("لم يصل رد نصي من النموذج");pending.lastChild.textContent=answer;history.push({role:"model",parts:[{text:answer}]});save()}catch(e){pending.lastChild.textContent="تعذر إكمال الطلب: "+e.message+"\nراجع المفتاح أو الحصة أو جرّب نموذجًا آخر."}finally{busy=false;$("send").disabled=false;$("input").focus()}}
+function explainGeminiError(statusCode,message){
+ const m=(message||"").toLowerCase();
+ if(statusCode===503||statusCode===502||statusCode===504||m.includes("high demand")||m.includes("overloaded")||m.includes("unavailable"))return "خوادم Gemini مشغولة حاليًا أو النموذج غير متاح مؤقتًا. جرّب مرة أخرى بعد دقيقة، أو اختر نموذجًا آخر. مفتاحك لم يُثبت أنه خاطئ.";
+ if(statusCode===429||m.includes("quota")||m.includes("rate limit")||m.includes("resource_exhausted"))return "تم تجاوز حد الطلبات أو الحصة المتاحة لهذا النموذج. راجع حدود الاستخدام والفوترة في Google AI Studio، أو انتظر تجدد الحصة.";
+ if(statusCode===401||statusCode===403||m.includes("api key not valid")||m.includes("permission denied"))return "مفتاح API غير صالح أو لا يملك صلاحية الوصول لهذا النموذج. راجع المفتاح وإعدادات المشروع والصلاحيات.";
+ if(statusCode===400)return "Google رفض صيغة الطلب أو اسم النموذج. راجع النموذج المحدد وتوافقه مع طلب GenerateContent.";
+ if(statusCode===404)return "النموذج المحدد غير موجود أو غير متاح لهذا المفتاح. اختر نموذجًا متاحًا من القائمة.";
+ if(statusCode===0)return "تعذر الاتصال بخوادم Google. تحقق من الإنترنت أو إعدادات المتصفح ثم حاول مجددًا.";
+ return "حدث خطأ من Gemini (HTTP "+(statusCode||"غير معروف")+"). التفاصيل: "+(message||"لم تُرجع Google تفاصيل إضافية.");
+}
+async function send(text){if(!text.trim()||busy)return;if(!connected||!key){toast("اختبر اتصال Gemini أولًا");$("key").focus();return}history.push({role:"user",parts:[{text}]});add("user",text);save();$("input").value="";$("count").textContent="0 حرف";busy=true;$("send").disabled=true;let pending=add("model","جارٍ التفكير…");try{
+ const contents=history.slice(-24),url="https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent($("model").value)+":generateContent";
+ let r,d,lastError;
+ for(let attempt=0;attempt<3;attempt++){
+  try{
+   r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json","x-goog-api-key":key},body:JSON.stringify({systemInstruction:{parts:[{text:SYSTEM_PROMPT+"\\n\\nوضع التشغيل الحالي: "+mode+". "+descriptions[mode]}]},contents,generationConfig:{temperature:.7,topP:.9,maxOutputTokens:4096}})});
+   d=await r.json().catch(()=>({}));
+   if(r.ok)break;
+   const msg=d.error?.message||"خطأ في طلب Gemini";
+   const transient=[500,502,503,504].includes(r.status)||/high demand|overloaded|temporarily unavailable/i.test(msg);
+   if(transient&&attempt<2){pending.lastChild.textContent="النموذج مشغول حاليًا… إعادة المحاولة تلقائيًا ("+(attempt+1)+"/2)";await new Promise(resolve=>setTimeout(resolve,1200*(attempt+1)));continue}
+   lastError={status:r.status,message:msg};break;
+  }catch(err){
+   if(attempt<2&&err instanceof TypeError){pending.lastChild.textContent="مشكلة اتصال مؤقتة… إعادة المحاولة ("+(attempt+1)+"/2)";await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));continue}
+   lastError={status:0,message:err.message};break;
+  }
+ }
+ if(lastError)throw lastError;
+ if(!r||!r.ok)throw {status:r?.status||0,message:d?.error?.message||"تعذر الوصول إلى Gemini"};
+ let answer=(d.candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("\\n").trim();
+ if(!answer)throw {status:200,message:"لم يصل رد نصي من النموذج. قد يكون الرد محجوبًا أو منتهيًا بسبب إعدادات السلامة."};
+ pending.lastChild.textContent=answer;history.push({role:"model",parts:[{text:answer}]});save()
+ }catch(e){pending.lastChild.textContent="تعذر إكمال الطلب:\\n"+explainGeminiError(e.status||0,e.message)}finally{busy=false;$("send").disabled=false;$("input").focus()}}
 $("test").onclick=test;$("toggle").onclick=()=>{$("key").type=$("key").type==="password"?"text":"password";$("toggle").textContent=$("key").type==="password"?"إظهار":"إخفاء"};$("clear").onclick=()=>{$("key").value="";key="";status(false,"تم مسح المفتاح من ذاكرة الصفحة")};
 $("form").onsubmit=e=>{e.preventDefault();send($("input").value)};$("input").oninput=()=>{$("count").textContent=$("input").value.length+" حرف"};$("input").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();$("form").requestSubmit()}};
 $("modes").onclick=e=>{let b=e.target.closest("[data-mode]");if(!b)return;mode=b.dataset.mode;document.querySelectorAll("#modes button").forEach(x=>x.classList.toggle("active",x===b));$("desc").textContent=descriptions[mode];toast("تم تفعيل وضع "+mode)};
