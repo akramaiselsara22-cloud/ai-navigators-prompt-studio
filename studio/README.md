@@ -3,7 +3,7 @@
 Static Gemini-powered agent added on the development branch.
 
 - Bring Your Own Gemini API key; held in JavaScript memory only (not localStorage/sessionStorage).
-- Direct browser-to-Google Generative Language API; the platform server does not receive the key.
+- Direct browser-to-Google Generative Language API using the `x-goog-api-key` request header; the platform server does not receive the key.
 - API key connectivity check, show/hide, clear.
 - Seven operating modes and Arabic strategic-content system instructions.
 - Local browser conversation history and Markdown export.
